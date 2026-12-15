@@ -1,0 +1,17 @@
+{
+  "provenance": "Real synthetic preflight 5 on 2026-11-19; summarized from retained evidence, not an SDK mock",
+  "runId": "b20871aa-e045-4f7c-a439-189f36b148ca",
+  "status": "completed",
+  "requestedModel": "claude-sonnet-5-5",
+  "observedModels": ["claude-sonnet-5-5"],
+  "usageModels": ["claude-sonnet-5-5"],
+  "tools": ["mcp__review__exec", "mcp__review__read", "mcp__review__write"],
+  "sdkVersion": "0.3.263",
+  "cliVersion": "2.1.263",
+  "imageId": "d17af0d8ec10cbcd492767d838fc230f816f6cd16714d6ceda953065e1b541d2",
+  "isolation": {"uid":1000,"capEff":"0000000000000000","noNewPrivs":"1","seccomp":"2","network":"none","interfaces":["lo"],"gitMetadata":"read-only"},
+  "sourceUnchanged": true,
+  "counterexample": {"command":"node --test regression.test.cjs","observedExitCode":1,"expected":5,"actual":-1,"addedFiles":["regression.test.cjs","REVIEW.md"]},
+  "quiescence": {"cliProcessGroup":"absent","container":"removed"},
+  "limitations": ["Response and query-pipeline usage evidence cannot prove zero alternate upstream requests", "Host CLI remains trusted and uses native authentication", "This fixture does not replace independent counterexample tests"]
+}

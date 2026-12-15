@@ -1,0 +1,29 @@
+# Installed dependencies and package manager caches
+node_modules/
+.pnpm-store/
+.npm/
+
+# Test output, local builds and archives
+/tests/**/artifacts/
+/coverage/
+/.nyc_output/
+/dist/
+/build/
+*.tsbuildinfo
+*.tgz
+
+# Local run records and scratch files
+/docs/checkpoint.md
+/docs/delivery.md
+/tmp/
+/temp/
+*.log
+.env
+.env.*
+!.env.example
+!.env.*.example
+.DS_Store
+._*
+*.swp
+*.swo
+*~

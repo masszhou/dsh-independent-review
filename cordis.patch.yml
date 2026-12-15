@@ -1,0 +1,8 @@
+- insert:
+    - id: claude-review
+      name: dsh-claude-review
+      config:
+        model: claude-sonnet-5-5
+        maxTurns: 40
+        maxBudgetUsd: 5
+        timeoutMs: 900000
