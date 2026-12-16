@@ -1,0 +1,16 @@
+- insert:
+    - id: claude-review
+      name: dsh-claude-review
+      config:
+        reviewPolicy:
+          enabled: true
+          defaultRounds: 1
+          maxRounds: 3
+          remindBeforeStop: true
+          maxReminders: 1
+        provider: litellm-anthropic
+        effort: high
+        model: claude-sonnet-5-5
+        maxTurns: 40
+        maxBudgetUsd: 5
+        timeoutMs: 900000
