@@ -1,10 +1,10 @@
 {
   "name": "dsh-claude-review",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "engines": {
     "dsh": "=0.2.3-alpha.2",
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "type": "module",
   "description": "Verification-first Claude reviews with DSH native subagents, isolated Git snapshots and per-run usage",

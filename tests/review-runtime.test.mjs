@@ -12,15 +12,15 @@ async function fixture() {
   const root = await mkdtemp(path.join(artifacts, 'review-runtime-'));
   const runRoot = path.join(root, 'runs', 'runtime-review-test');
   await mkdir(runRoot, { recursive: true });
-  const workspace = { runRoot, baselineCommit: 'a'.repeat(40), manifest: { files: [] }, sourceFingerprint: { digest: 'before' } };
+  const workspace = { runRoot, baselineCommit: 'a'.repeat(40), manifest: { files: [] }, sourceFingerprint: { digest: 'before', base: 'head' } };
   const dependencies = { prepareWorkspace: async () => workspace,
     backend: { start: async () => ({}), close: async () => {} },
     runClaude: async () => ({ text: 'ok', models: ['claude-sonnet-5-5'] }),
     collectArtifacts: async () => ({ patchPath: 'p' }),
-    fingerprintSource: async () => ({ digest: 'before' }) };
+    fingerprintSource: async () => ({ digest: 'before', base: 'head' }) };
   return { root, source: path.join(root, 'source'), dependencies };
 }
-const run = (f, config = {}, signal) => executeReview({ source: f.source, instructions: 'review', runId: 'runtime-review-test',
+const run = (f, config = {}, signal) => executeReview({ anchor: 'unit', source: f.source, instructions: 'review', runId: 'runtime-review-test',
   config: { runsRoot: path.join(f.root, 'runs'), ...config }, dependencies: f.dependencies, signal });
 
 for (const kind of ['changed', 'unverifiable']) {

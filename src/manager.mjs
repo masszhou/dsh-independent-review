@@ -6,10 +6,13 @@ import { prepareWorkspace, collectArtifacts, fingerprintSource } from './workspa
 import { PodmanBackend, DEFAULT_IMAGE } from './backend.mjs';
 import { CellBackend } from './cell.mjs';
 import { meter, rates } from './usage.mjs';
+import { POLICY, reviewPolicy } from './policy.mjs';
+import { reserveRound, finishRound } from './rounds.mjs';
 
 export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high']);
 
 export const DEFAULTS = Object.freeze({
+  reviewPolicy: POLICY,
   provider: 'litellm-anthropic',
   backend: process.platform === 'linux' ? 'cell' : 'podman',
   model: 'claude-sonnet-5-5',
@@ -24,7 +27,7 @@ export const DEFAULTS = Object.freeze({
 
 export function resolveConfig(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !Object.hasOwn(DEFAULTS, key))) throw new Error('UNKNOWN_REVIEW_CONFIG');
-  const config = { ...DEFAULTS, ...input };
+  const config = { ...DEFAULTS, ...input, reviewPolicy: reviewPolicy(input.reviewPolicy) };
   if (typeof config.model !== 'string' || !Object.hasOwn(rates, config.model)) throw new Error('EXACT_CLAUDE_MODEL_REQUIRED');
   if (typeof config.provider !== 'string' || !/^[a-z][a-z0-9-]{0,80}$/.test(config.provider)) throw new Error('INVALID_PROVIDER');
   if (!['cell', 'podman'].includes(config.backend)) throw new Error('INVALID_BACKEND');
@@ -83,9 +86,9 @@ function renderReport({ candidate, status, result, usage }) {
   ].join('\n\n');
 }
 
-export async function executeReview({ source, instructions, config: rawConfig, runId = randomUUID(), signal, parent, runClaude, onProgress = () => {}, dependencies = {} }) {
+export async function executeReview({ source, instructions, anchor, followUpReason, config: rawConfig, runId = randomUUID(), signal, parent, runClaude, onProgress = () => {}, dependencies = {} }) {
   const config = resolveConfig(rawConfig);
-  if (!path.isAbsolute(source) || typeof instructions !== 'string' || !instructions.trim() || instructions.length > 30000) throw new Error('INVALID_REVIEW_REQUEST');
+  if (!anchor || !path.isAbsolute(source) || typeof instructions !== 'string' || !instructions.trim() || instructions.length > 30000) throw new Error('INVALID_REVIEW_REQUEST');
   if (!/^[a-zA-Z0-9_-]{8,100}$/.test(runId)) throw new Error('INVALID_RUN_ID');
   const controller = new AbortController();
   let abortKind = null;
@@ -119,8 +122,12 @@ export async function executeReview({ source, instructions, config: rawConfig, r
       ? new CellBackend(options)
       : new PodmanBackend({ ...options, image: config.image, podman: config.podman, lifetimeSeconds: Math.ceil(config.timeoutMs / 1000) + 30 }));
     report.isolation = await backend.start(workspace);
+    controller.signal.throwIfAborted();
+    report.task = reserveRound({ config, source, workspace, anchor, runId, followUpReason });
+    if (followUpReason) report.followUpReason = followUpReason;
     report.status = 'running';
-    const prompt = `Candidate baseline: ${workspace.baselineCommit}.\n\nTask:\n${instructions}`;
+    const prompt = `Candidate baseline: ${workspace.baselineCommit}.\n\nTask:\n${instructions}` +
+      (followUpReason ? `\n\nFocused re-verification only. Check the following change and its direct regressions:\n${followUpReason}` : '');
     report.result = await (dependencies.runClaude ?? runClaude)({
       cwd: workspace.worktree, childId, parent, prompt, backend, config, usage, record,
       signal: controller.signal,
@@ -142,7 +149,7 @@ export async function executeReview({ source, instructions, config: rawConfig, r
       report.usagePath = path.join(workspace.runRoot, 'usage.json');
       const ledger = {
         runId, childId, provider: config.provider, model: config.model, startedAt: report.startedAt,
-        ...report.usage, usdPerMillion: usage.prices, calls: usage.rows,
+        task: report.task ?? null, ...report.usage, usdPerMillion: usage.prices, calls: usage.rows,
       };
       try {
         await writeFile(report.usagePath, JSON.stringify(ledger, null, 2), { mode: 0o600, flag: 'wx' });
@@ -170,6 +177,14 @@ export async function executeReview({ source, instructions, config: rawConfig, r
     signal?.removeEventListener('abort', abort);
     if (report.status === 'completed' && abortKind) report.status = abortKind;
     if (abortKind) report.terminationReason = abortKind;
+    if (report.task) {
+      try {
+        report.task.cumulativeUsage = finishRound(config.runsRoot, report, usage.quotaExceeded || failure?.message === 'REVIEW_QUOTA_EXHAUSTED');
+      } catch {
+        report.usageError = 'REVIEW_LEDGER_WRITE_FAILED';
+        if (report.status === 'completed') report.status = 'usage-failed';
+      }
+    }
     report.finishedAt = new Date().toISOString();
     if (workspace) {
       report.evidencePath = path.join(workspace.runRoot, 'evidence.json');
@@ -182,7 +197,7 @@ export async function executeReview({ source, instructions, config: rawConfig, r
       await writeFile(report.evidencePath, JSON.stringify(report, null, 2), { mode: 0o600, flag: 'wx' });
     }
   }
-  return boundedResult({ runId, childId, usage: report.usage, usagePath: report.usagePath ?? null,
+  return boundedResult({ runId, childId, task: report.task ?? null, usage: report.usage, usagePath: report.usagePath ?? null,
     verdict: report.status === 'completed' ? report.result?.verdict ?? null : null, status: report.status, requestedModel: config.model, requestedEffort: config.effort, sourceUnchanged: report.sourceUnchanged ?? null,
     reportPath: report.reportPath ?? null, evidencePath: report.evidencePath ?? null, artifacts: report.artifacts ? {
       directory: report.artifacts.artifacts, filesRoot: report.artifacts.filesRoot, baselineRoot: report.artifacts.baselineRoot,

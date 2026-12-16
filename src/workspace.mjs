@@ -470,6 +470,7 @@ export async function fingerprintSource(source, { scratchRoot } = {}) {
     entries.push({ path: file.path, sha256: sha256(data), size: data.length, mode: stat.mode & 0o777 });
   }
   const metadata = [];
+  let head, packedRefs;
   let metadataEntries = 0;
   async function inspect(relative) {
     if (++metadataEntries > cap.maxFiles * 4 + 100) throw error('Git metadata entry limit exceeded');
@@ -485,6 +486,8 @@ export async function fingerprintSource(source, { scratchRoot } = {}) {
       await checkChain(chain);
     } else {
       const { data } = await readRegular(target, budget, stat);
+      if (relative === 'HEAD') head = data.toString().trim();
+      if (relative === 'packed-refs') packedRefs = data.toString();
       metadata.push({ path: `.git/${relative}`, sha256: sha256(data), size: data.length, mode: stat.mode & 0o777 });
     }
   }
@@ -494,7 +497,12 @@ export async function fingerprintSource(source, { scratchRoot } = {}) {
   entries.sort((a, b) => compare(a.path, b.path));
   metadata.sort((a, b) => compare(a.path, b.path));
   const observation = { entries, metadata, excluded: listing.excluded };
-  return { version: 1, digest: sha256(JSON.stringify(observation)), ...observation,
+  // Ignore index refreshes, staging, unrelated branches and ref packing.
+  const ref = head?.startsWith('ref: ') ? head.slice(5) : null;
+  const loose = ref && metadata.find(m => m.path === '.git/' + ref)?.sha256;
+  const packed = ref && !loose && packedRefs?.split('\n').find(line => line.endsWith(' ' + ref));
+  const base = sha256(JSON.stringify([head, loose || (packed && sha256(packed.split(' ')[0] + '\n')) || null]));
+  return { version: 1, base, digest: sha256(JSON.stringify(observation)), ...observation,
     notice: 'Read-only observation only; concurrent changes have no attributed actor. Excluded paths and Git objects are not hashed.' };
 }
 

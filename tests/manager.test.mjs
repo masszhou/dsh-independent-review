@@ -14,13 +14,13 @@ async function setup() {
   const runRoot = path.join(root, 'runs', 'run12345');
   await mkdir(source); await mkdir(runRoot, { recursive: true });
   const calls = [];
-  const workspace = { runRoot, baselineCommit: 'a'.repeat(40), manifest: { files: [] }, sourceFingerprint: { digest: 'before' } };
+  const workspace = { runRoot, baselineCommit: 'a'.repeat(40), manifest: { files: [] }, sourceFingerprint: { digest: 'before', base: 'head' } };
   return { root, source, runRoot, calls, workspace, dependencies: {
     prepareWorkspace: async () => { calls.push('prepare'); return workspace; },
     backend: { start: async () => { calls.push('start'); return { backend: 'fake' }; }, close: async () => { calls.push('close'); } },
     runClaude: async () => { calls.push('model'); return { text: 'mock review', models: ['claude-sonnet-5-5'] }; },
     collectArtifacts: async () => { calls.push('collect'); return { patchPath: 'mock.patch' }; },
-    fingerprintSource: async () => ({ digest: 'before' }),
+    fingerprintSource: async () => ({ digest: 'before', base: 'head' }),
   } };
 }
 
@@ -53,7 +53,7 @@ test('manager forwards the profile model and effort and records the request', as
     assert.equal(input.config.effort, effort);
     return { text: 'mock review' };
   };
-  const result = await executeReview({ source: f.source, instructions: 'review', runId: 'run12345', config: { model, effort }, dependencies: f.dependencies });
+  const result = await executeReview({ anchor: 'unit', source: f.source, instructions: 'review', runId: 'run12345', config: { runsRoot: path.join(f.root, 'runs'), model, effort }, dependencies: f.dependencies });
   assert.equal(result.status, 'completed', result.summary);
   assert.equal(result.requestedModel, model);
   assert.equal(result.requestedEffort, effort);
@@ -63,7 +63,7 @@ test('manager forwards the profile model and effort and records the request', as
 
 test('manager always quiesces before collecting, preserves source observation', async () => {
   const f = await setup();
-  const result = await executeReview({ source: f.source, instructions: 'review', runId: 'run12345', config: { runsRoot: path.join(f.root, 'runs') }, dependencies: f.dependencies });
+  const result = await executeReview({ anchor: 'unit', source: f.source, instructions: 'review', runId: 'run12345', config: { runsRoot: path.join(f.root, 'runs') }, dependencies: f.dependencies });
   assert.equal(result.status, 'completed');
   assert.deepEqual(f.calls, ['prepare', 'start', 'model', 'close', 'collect']);
   assert.equal(result.sourceUnchanged, true);
@@ -74,7 +74,7 @@ test('manager always quiesces before collecting, preserves source observation', 
 test('cleanup uncertainty prevents collection and successful result', async () => {
   const f = await setup();
   f.dependencies.backend.close = async () => { throw new Error('CONTAINER_CLEANUP_UNKNOWN'); };
-  const result = await executeReview({ source: f.source, instructions: 'review', runId: 'run12345', dependencies: f.dependencies });
+  const result = await executeReview({ anchor: 'unit', source: f.source, instructions: 'review', runId: 'run12345', config: { runsRoot: path.join(f.root, 'runs') }, dependencies: f.dependencies });
   assert.equal(result.status, 'cleanup-unknown');
   assert.equal(f.calls.includes('collect'), false);
 });
@@ -83,7 +83,7 @@ test('model failure still retains artifacts and does not reset concurrent source
   const f = await setup();
   f.dependencies.runClaude = async () => { throw new Error('CLAUDE_MODEL_MISMATCH'); };
   f.dependencies.fingerprintSource = async () => ({ digest: 'concurrent' });
-  const result = await executeReview({ source: f.source, instructions: 'review', runId: 'run12345', dependencies: f.dependencies });
+  const result = await executeReview({ anchor: 'unit', source: f.source, instructions: 'review', runId: 'run12345', config: { runsRoot: path.join(f.root, 'runs') }, dependencies: f.dependencies });
   assert.equal(result.status, 'failed');
   assert.equal(result.sourceUnchanged, false);
   assert.ok(f.calls.includes('collect'));
@@ -91,7 +91,7 @@ test('model failure still retains artifacts and does not reset concurrent source
 
 test('plugin rejects restricted parents and explicit cwd/model injection before jobs start', async () => {
   let definition, starts = 0;
-  const ctx = { on() {}, agentPresets: { register: async () => () => {} }, effect: fn => fn(), tools: { register: def => { definition = def; return () => {}; } },
+  const ctx = { on() {}, systemPrompt: { section() {} }, agentPresets: { register: async () => () => {} }, effect: fn => fn(), tools: { register: def => { definition = def; return () => {}; } },
     jobs: { start: () => { starts++; throw new Error('must not start'); } }, subprocess: {}, sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) } };
   await apply(ctx);
   const exec = { agent: { id: 'session', session: {} }, signal: new AbortController().signal };

@@ -589,3 +589,17 @@ test('rejects unsafe filenames and refuses an existing artifact directory', asyn
   await assert.rejects(collectArtifacts(workspace), { code: 'EEXIST' });
   await absent(path.join(g.source, 'changes.patch'));
 });
+
+test('review task base follows HEAD and ignores staging, ref packing and unrelated branches', async () => {
+  const { source } = await fixture();
+  const base = (await fingerprintSource(source)).base;
+  assert.match(base, /^[0-9a-f]{64}$/);
+  await put(source, 'tracked.txt', 'changed\n');
+  git(source, ['add', '--', 'tracked.txt']);
+  git(source, ['branch', 'other']);
+  assert.equal((await fingerprintSource(source)).base, base);
+  git(source, ['pack-refs', '--all']);
+  assert.equal((await fingerprintSource(source)).base, base);
+  git(source, ['commit', '-m', 'new candidate']);
+  assert.notEqual((await fingerprintSource(source)).base, base);
+});

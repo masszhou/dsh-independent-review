@@ -1,10 +1,19 @@
 # Claude 独立审阅
 
-`dsh-claude-review` 2.0 面向 DSH Web 0.2.3-alpha.2。主 Agent 使用 `claude_review` 发起验证，DSH 原生子会话经 LiteLLM 调用 Claude。没有 Claude Code CLI、Agent SDK 或 MCP 依赖。取舍见 [ADR 0001](docs/adr/0001-native-claude-review.md)。
+`dsh-claude-review` 2.1 面向 DSH Web 0.2.3-alpha.2。主 Agent 使用 `claude_review` 发起验证，DSH 原生子会话经 LiteLLM 调用 Claude。没有 Claude Code CLI、Agent SDK 或 MCP 依赖。取舍见 [ADR 0001](docs/adr/0001-native-claude-review.md)。
+
+## 何时审阅
+
+插件独立提供主 Agent 指引、结束前提醒和轮数限制。无需另装技能或修改全局风格。设计取舍见 [ADR 0002](docs/adr/0002-lead-review-policy.md)。
+
+- 大型功能、跨模块重构、接口或数据模型变更，以及涉及权限、隐私、凭据、并发、迁移或不可逆行为的改动，主 Agent 自测后、交付或推送前默认发起 **1 轮**。用户明确要求审阅时也适用。小修、文档、格式、翻译、轻微 UI 变化和探索实验通常跳过。遵守用户明确的跳过、预算及外发限制。
+- 在授权范围内自动协作。只在已确认的问题引起实质修复或验证阻塞已解除时定向复验，每个任务最多 **3 轮**。主 Agent 先复现问题，再决定是否采纳，局部修复回归通过就结束。只有猜想、额度耗尽或到达轮数上限时停止并报告缺口。
+- Web 有 `workspaceChanges` 时，结束前检查当轮变更。达到 5 个代码文件、增删合计 250 行或命中权限、迁移等高风险路径时，主会话至多收到一次提醒。跳过测试、文档和常见生成目录。已有审阅、其他任务仍运行、正在接收新指令或权限不足时抑制提醒。提醒会让主 Agent 再判断，可能增加一次主模型请求，不会直接调用 Claude。
+- 首轮依赖主 Agent 判断，Hook 不能保证每个任务都会触发，也不会拦截 Git 推送。轮数、嵌套调用、并发和重复候选由插件约束。
 
 ## 主 Agent 如何协作
 
-发起会话需要 Full access。工具只接收两个字段，不能传模型、权限、工作目录或执行后端。
+发起会话需要 Full access。首次调用只传以下两个字段。仅复验需要额外传入 `followUpReason`，说明确认的问题、已采取的措施和待复验的范围（最多 2000 字符）。不能传任务 ID、轮次、模型、权限、工作目录或执行后端。
 
 ```json
 {
@@ -15,17 +24,22 @@
 
 1. 插件创建独立快照并立即返回任务标识。每个实例同时只接收一个任务。主 Agent 可继续其他工作，避免改动正在审阅的候选版本。
 2. DSH Jobs 按所属会话发送完成通知，唤醒策略沿用主会话的 tool-jobs 设置。用 `job_output` 收取结果，或用 `job_kill` 取消。插件校验报告、停止验证进程、收集成果并核对源仓库后才结算。子会话不会重复向主 Agent 报告。
-3. 先检查 `status === "completed"` 和 `sourceUnchanged === true`，再检查 `verdict`。任一契约确认失败即为 `FAIL`，全部通过才为 `PASS`，其余为 `NOT VERIFIED`。主 Agent 复核证据、处理确认的问题，再调用同一工具开启全新审阅。插件不会向主仓库应用补丁、提交、重置或回滚。
+3. 先检查 `status === "completed"` 和 `sourceUnchanged === true`，再检查 `verdict`。任一契约确认失败即为 `FAIL`，全部通过才为 `PASS`，其余为 `NOT VERIFIED`。主 Agent 复核证据、处理确认的问题并回归。复验使用全新子会话，只检查变化和直接回归风险。插件不会向主仓库应用补丁、提交、重置或回滚。
 4. `source-changed`、`source-unverified`、`cleanup-unknown`、`artifact-failed`、`usage-failed`、`timed-out`、`cancelled` 和其他失败状态都不能作为验收通过的依据。指纹差异无法判断由谁造成。清理无法确认时不收集副本。
 
 每轮都要求结构化契约、预期、观察结果、证据、假设、覆盖缺口和残留改动。确认通过或失败需要引用本轮已执行的读操作或命令 ID。静态证据要有文件和行号，执行证据要有命令和退出码。插件检查引用是否存在，证据能否支持结论仍需主 Agent 判断。只回复 OK 的会话会失败。
 
 ## 安装和配置
 
-使用 DSH 插件管理器的 `install_bundle` 安装本地目录或 tgz。升级前先结束旧任务。Web Profile 需要启用原生 spawn、agentPresets、工作目录、审批、文件策略和 Jobs 服务。主 Agent 的 preset 需要提供 job_output 和 job_kill。使用已配置的 llm-pi-ai Anthropic Messages 路由，凭据由 DSH 管理。插件不读取 Claude 登录缓存，也不修改任何计费设置。
+使用 DSH 插件管理器的 `install_bundle` 安装本地目录或 tgz。升级前先结束旧任务。Node.js 需支持内置 `node:sqlite`。Web Profile 需要启用 systemPrompt、原生 spawn、agentPresets、工作目录、审批、文件策略和 Jobs 服务。主 Agent 的 preset 需要提供 job_output 和 job_kill。使用已配置的 llm-pi-ai Anthropic Messages 路由，凭据由 DSH 管理。插件不读取 Claude 登录缓存，也不修改任何计费设置。
 
 | 配置 | 默认值 | 含义 |
 | --- | --- | --- |
+| reviewPolicy.enabled | true | 关闭后不注入指引和提醒，手动调用仍受轮数与权限限制 |
+| reviewPolicy.defaultRounds | 1 | 默认只做首轮，固定为 1 |
+| reviewPolicy.maxRounds | 3 | 每任务上限，可设为 1、2 或 3 |
+| reviewPolicy.remindBeforeStop | true | 启用结束前提醒 |
+| reviewPolicy.maxReminders | 1 | 每个主会话的当前目标或请求允许 0 或 1 次提醒 |
 | provider | litellm-anthropic | 管理员配置的 DSH 模型路由 |
 | model | claude-sonnet-5-5 | 另支持 claude-opus-5-5，无插件自动回退 |
 | effort | high | 支持 low、medium、high，需与路由匹配 |
@@ -38,6 +52,10 @@
 1.x 的 xhigh、max 和旧模型别名需要迁移到支持的配置。macOS 使用本地 `podman` 可执行文件和 `image` 工具镜像。Linux Cell 无需 Podman socket。插件固定 DSH 请求路由，网关上游路由与重试策略由网关管理。
 
 ## 证据和消耗
+
+每个已接纳的调用返回 `task.taskId`、`round`、`maxRounds`、`remainingRounds` 和 `cumulativeUsage`。剩余轮数仅代表数字上限。通过或耗尽额度后不能继续。累计值包含失败及取消时已记录的消耗，任一轮计量不全时累计费用为 null。单轮看 `usage`，不要相加多轮累计值。
+
+插件在 `runsRoot/.review-policy.sqlite` 中持久化轮数。相同仓库下，未完成的 Goal（否则最近用户请求）、Git 基线或导出内容任何一项匹配即沿用原任务。多项分别命中不同任务时拒绝调用。未提交的独立工作可能合并计数。换仓库路径、换运行目录或同时更换请求、基线和内容无法可靠关联。预检未通过或被拒绝不占轮次，进入审阅后失败或取消仍占一轮。同一候选已有 PASS 或 FAIL 时禁止重复，未能验证的候选可在阻塞解除后说明原因再试。收到 DSH QUOTA 或 ACCOUNT_QUOTA 后本任务停止，不切换模型、不更改充值设置。
 
 每个已创建快照的任务在 `runsRoot/<runId>/` 下保存以下内容。
 
@@ -79,4 +97,4 @@ podman build --pull=never -t localhost/dsh-claude-review-tools:1.0.0 -f Containe
 npm run test:podman
 ```
 
-集成测试使用临时合成 Git 仓库、真实 DSH Jobs 和子会话，默认使用模拟模型。在配置相同的 Runtime Cell 中显式设置 `REVIEW_LIVE=sonnet` 才会发出收费请求。旧版 SDK 的历史验收记录保留在源码历史文档中。
+集成测试使用临时合成 Git 仓库、真实 DSH 工作区变更记录、Jobs 和子会话，默认使用模拟模型。在配置相同的 Runtime Cell 中显式设置 `REVIEW_LIVE=sonnet` 才会发出收费请求。旧版 SDK 的历史验收记录保留在源码历史文档中。

@@ -30,13 +30,14 @@ ROLLBACK;`;
       return null;
     });
     if (data === null) continue;
-    const { childId, startedAt, model, requests, totalTokens, complete, estimatedUsd } = JSON.parse(data);
-    rows.push({ session: childId, startedUTC: startedAt, model, requests, tokens: totalTokens, complete, estimatedUsd });
+    const { childId, startedAt, model, requests, totalTokens, complete, estimatedUsd, task } = JSON.parse(data);
+    if (task === null && !requests) continue;
+    rows.push({ task: task?.taskId, round: task?.round, session: childId, startedUTC: startedAt, model, requests, tokens: totalTokens, complete, estimatedUsd });
   }
   rows.sort((a, b) => a.startedUTC.localeCompare(b.startedUTC));
 }
 const key = mode === '--gateway' ? 'gatewayUsd' : 'estimatedUsd';
 console.table(rows);
 console.log(JSON.stringify({ reviews: rows.length, tokens: rows.reduce((n, r) => n + r.tokens, 0),
-  [key]: Number(rows.reduce((n, r) => n + r[key], 0).toFixed(9)),
+  [key]: rows.some(r => r.complete === false || r[key] == null) ? null : Number(rows.reduce((n, r) => n + r[key], 0).toFixed(9)),
   incomplete: rows.filter(r => r.complete === false || r[key] == null).length }));

@@ -5,6 +5,9 @@ import { rm, realpath, mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
+import { createUserMessage } from '@deepseek-ai/dsh-llm';
+import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local';
+import * as WorkspaceChanges from './packages/deliverables/workspace-changes/src/index.ts';
 import Loader from '@deepseek-ai/cordis-plugin-loader';
 import Include from '@deepseek-ai/cordis-plugin-include';
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry';
@@ -61,14 +64,36 @@ try {
       models: [{ id: model, name: model, contextWindow: 1000000, maxTokens: 128000, reasoningEfforts: { low: 'low' } }],
     } } });
   } else ctx.llm.registerAdapter(['litellm-anthropic'], adapter);
-  await ctx.plugin(plugin, { runsRoot, ...(process.env.DSH_REVIEW_TEST_IMAGE ? { image: process.env.DSH_REVIEW_TEST_IMAGE } : {}), effort: 'low', maxTurns: 4, maxBudgetUsd: 0.10, timeoutMs: 90000 });
+  if (!live) {
+    await ctx.plugin(LocalSubprocessRuntime);
+    if (process.platform !== 'linux') await ctx.plugin(WorkspaceChanges);
+  }
+  const fiber = await ctx.plugin(plugin, { runsRoot, ...(process.env.DSH_REVIEW_TEST_IMAGE ? { image: process.env.DSH_REVIEW_TEST_IMAGE } : {}), effort: 'low', maxTurns: 4, maxBudgetUsd: 0.10, timeoutMs: 90000 });
+  // Exercise both plugin registration orders across the Cell and host suites.
+  if (!live && process.platform === 'linux') await ctx.plugin(WorkspaceChanges);
   const { agent: parent } = await ctx.agents.create({ sessionId: 'test-parent', agentOptions: { provider: 'mock', model: 'parent' },
     meta: { cwd: source }, setup: async sub => void await ctx.agentPresets.mount(sub, 'coding') });
   setSandboxMode(parent.session, 'danger-full-access');
+  if (!live) {
+    const lead = new MockAdapter([
+      toolCallResponse('mutation', 'write', { file_path: 'permissions.js', content: 'export const allow = false;\n' }),
+      textResponse('done'), textResponse('acknowledged'),
+    ]);
+    ctx.llm.registerAdapter(['mock'], lead);
+    parent.followup(createUserMessage({ content: [{ type: 'text', text: 'Change permissions' }], source: { kind: 'user' } }));
+    await parent.whenIdle();
+    assert.match(await readFile(join(source, 'permissions.js'), 'utf8'), /allow/);
+    assert.ok(JSON.stringify(lead.requests[0].messages).includes('Independent review policy for the lead agent'));
+    assert.equal(lead.requests.length, 3);
+    assert.equal(parent.session.deriveMessages().filter(m => m.source.kind === 'claude-review-reminder').length, 1);
+    assert.equal(adapter.requests.length, 0);
+    console.log('Real DSH workspace change, lead instruction and single reminder passed');
+  }
   const tool = ctx.tools.get('claude_review', parent);
   assert.ok(tool);
   const command = 'cat "$REVIEW_MANIFEST"; cat cap.cjs; node -e "const cap=require(\'./cap.cjs\'); for(const x of [5,10,15]) console.log(x,cap(x,10))"';
-  const start = () => tool.execute({
+  const start = followUpReason => tool.execute({
+    ...(followUpReason ? { followUpReason } : {}),
     source, instructions: 'Verify cap.cjs returns min(x,limit). Use exactly one review_exec with this script: ' + command +
       '. Then immediately submit structured_output in English, with its executionId in executionIds, under 150 words.',
   }, { agent: parent, signal: new AbortController().signal, callId: 'call', rootCallId: 'call' });
@@ -116,25 +141,44 @@ try {
     assert.equal(ledger.totalTokens, 30);
     assert.equal(adapter.requests[0].model, model);
     assert.deepEqual(adapter.requests[0].tools.map(t => t.name).sort(), ['review_exec','review_read','review_write','structured_output']);
+    assert.equal(result.task.round, 1);
+    assert.equal(result.task.cumulativeUsage.totalTokens, 30);
+    assert.ok(!JSON.stringify(adapter.requests[0].messages).includes('Independent review policy for the lead agent'));
+    assert.match((await collect(await start('No change'))).summary, /REVIEW_DUPLICATE_CANDIDATE/);
+    assert.equal(adapter.requests.length, 2);
+    await writeFile(join(source, 'cap.cjs'), 'module.exports = Math.min;\n');
     script.push(textResponse('OK'));
-    const unstructured = await collect(await start());
+    const unstructured = await collect(await start('Check the repaired boundary at x=limit'));
+    assert.equal(unstructured.task.round, 2);
+    assert.equal(unstructured.task.cumulativeUsage.totalTokens, 42);
+    assert.ok(JSON.stringify(adapter.requests[2].messages).includes('Check the repaired boundary'));
     assert.equal(unstructured.status, 'failed');
     assert.equal(unstructured.usage.totalTokens, 12);
     assert.notEqual(result.childId, unstructured.childId);
     script.push('hang');
-    const pending = await start();
+    const pending = await start('Previous output was invalid. Verify the repaired boundary using the contract schema.');
     const deadline = Date.now() + 15000;
     while (adapter.requests.length < 4 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(adapter.requests.length, 4);
     const kill = ctx.tools.get('job_kill', parent);
     await kill.execute({ job_id: pending.jobId }, { agent: parent, signal: new AbortController().signal });
     const cancelled = await collect(pending);
+    assert.equal(cancelled.task.round, 3);
+    assert.equal(cancelled.task.taskId, result.task.taskId);
+    assert.equal(cancelled.task.cumulativeUsage.complete, false);
+    assert.equal(cancelled.task.cumulativeUsage.estimatedUsd, null);
     assert.equal(cancelled.status, 'cancelled');
     assert.equal(cancelled.usage.complete, false);
     assert.equal(cancelled.usage.requests, 1);
     assert.equal(cancelled.usage.metered, 0);
     assert.equal(cancelled.usage.estimatedUsd, null);
     assert.equal(JSON.parse(await readFile(cancelled.usagePath, 'utf8')).complete, false);
+  }
+  if (!live) {
+    assert.match((await collect(await start('Retry'))).summary, /REVIEW_ROUND_LIMIT/);
+    assert.equal(adapter.requests.length, 4);
+    await fiber.dispose();
+    assert.ok(!ctx.tools.get('claude_review', parent));
   }
   console.log('Native job lifecycle passed');
 } finally {

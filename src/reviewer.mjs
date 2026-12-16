@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { fileScript } from './files.mjs';
+import { quotaFailure } from './usage.mjs';
 
 export const PRESET = 'independent-claude-review';
 const PREFIX = 'claude-review-';
@@ -108,6 +109,13 @@ export function createReviewer(ctx) {
     if (run) headers.set('x-litellm-session-id', request.sessionId);
     return next();
   });
+  ctx.on('agent/request-error', async ({ agent, failure }, next) => {
+    const run = active.get(agent.session.id);
+    if (!run || !quotaFailure(failure)) return next();
+    run.failure = new Error('REVIEW_QUOTA_EXHAUSTED');
+    // Do not open the host retry/model picker for this background reviewer.
+    return undefined;
+  }, { prepend: true });
   ctx.on('llm/stream', (request, next) => {
     const run = active.get(request.sessionId);
     if (!run) {
@@ -115,11 +123,13 @@ export function createReviewer(ctx) {
       return next();
     }
     try {
+      if (run.failure) throw run.failure;
       checkScope(ctx, run);
       const { config, usage } = run;
       if (request.provider !== config.provider || request.model !== config.model || request.reasoningEffort !== config.effort) throw new Error('REVIEW_ROUTE_MISMATCH');
       const names = new Set(request.tools?.map(t => t.name));
       if (names.size !== allowed.size || [...names].some(n => !allowed.has(n))) throw new Error('REVIEW_TOOL_SET_MISMATCH');
+      if (usage.quotaExceeded) throw new Error('REVIEW_QUOTA_EXHAUSTED');
       const spent = usage.snapshot();
       if (!spent.complete) throw new Error('MISSING_TOKEN_USAGE');
       if (spent.requests >= config.maxTurns) throw new Error('REVIEW_TURN_LIMIT');
@@ -152,6 +162,7 @@ export function createReviewer(ctx) {
       const result = await activation.result;
       signal.throwIfAborted();
       if (run.failure) throw run.failure;
+      if (usage.quotaExceeded) throw new Error('REVIEW_QUOTA_EXHAUSTED');
       const spent = usage.snapshot();
       if (!run.child || result.stopReason !== 'completed') throw new Error('REVIEW_SUBAGENT_' + String(result.stopReason).toUpperCase());
       if (!spent.requests || !spent.complete) throw new Error('MISSING_TOKEN_USAGE');

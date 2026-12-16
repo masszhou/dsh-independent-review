@@ -6,6 +6,8 @@ export const rates = Object.freeze({
   'claude-opus-5-5': { inputTokens: 4, outputTokens: 20, cacheReadTokens: 0.2, cacheWriteTokens: 5 },
 });
 
+export const quotaFailure = failure => ['QUOTA', 'ACCOUNT_QUOTA'].includes(failure?.code);
+
 export function meter(model) {
   const prices = rates[model];
   const rows = [];
@@ -37,16 +39,24 @@ export function meter(model) {
             cacheReadTokens: u.cacheReadTokens ?? 0, cacheWriteTokens: u.cacheWriteTokens ?? 0 };
           if (Object.values(tokens).some(v => !Number.isSafeInteger(v) || v < 0)) throw new Error('INVALID_TOKEN_USAGE');
           const total = Object.values(tokens).reduce((a, b) => a + b, 0);
-          if (!total || (u.totalTokens !== undefined && total !== u.totalTokens)) throw new Error('INCONSISTENT_TOKEN_USAGE');
-          row.tokens = tokens;
+          if (u.totalTokens !== undefined && total !== u.totalTokens) throw new Error('INCONSISTENT_TOKEN_USAGE');
+          // Some adapters send a zero-usage frame immediately before a quota error.
+          // Keep the request unmetered and let the error frame through.
+          if (total) row.tokens = tokens;
         }
-        if (chunk.type === 'finish') row.finish = chunk.reason.kind;
+        if (chunk.type === 'finish') {
+          row.finish = chunk.reason.kind;
+          if (quotaFailure(chunk.reason.failure)) row.quotaExceeded = true;
+        }
         yield chunk;
       }
+    } catch (error) {
+      if (quotaFailure(error.failure ?? error)) row.quotaExceeded = true;
+      throw error;
     } finally {
       row.finishedAt = new Date().toISOString();
       record({ stage: 'model-request', ...row });
     }
   }
-  return { snapshot, track, rows, prices };
+  return { snapshot, track, rows, prices, get quotaExceeded() { return rows.some(r => r.quotaExceeded); } };
 }

@@ -119,3 +119,18 @@ test('call and budget limits are checked before the next dispatch', async () => 
     }, resolveConfig(config)), limit);
   }
 });
+
+test('zero usage followed by quota stops reviewer retries and leaves other agents alone', async () => {
+  const { start, hooks, agent } = fixture();
+  const failure = { code: 'QUOTA' };
+  const handle = hooks['agent/request-error'];
+  assert.equal(await handle({ agent, failure }, () => 'normal'), 'normal');
+  await assert.rejects(start(async (stream, req) => {
+    await consume(stream(req, async function* () {
+      yield { type: 'usage', usage: { inputTokens: 0, outputTokens: 0 } };
+      yield { type: 'finish', reason: { kind: 'error', failure } };
+    }));
+    assert.equal(await handle({ agent, failure }, () => assert.fail('unexpected retry')), undefined);
+    stream(req, () => assert.fail('second dispatch'));
+  }), /QUOTA_EXHAUSTED/);
+});
