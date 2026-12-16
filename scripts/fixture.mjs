@@ -93,7 +93,7 @@ try {
   assert.ok(tool);
   const command = 'cat "$REVIEW_MANIFEST"; cat cap.cjs; node -e "const cap=require(\'./cap.cjs\'); for(const x of [5,10,15]) console.log(x,cap(x,10))"';
   const start = followUpReason => tool.execute({
-    ...(followUpReason ? { followUpReason } : {}),
+    ...(followUpReason === undefined ? {} : { followUpReason }),
     source, instructions: 'Verify cap.cjs returns min(x,limit). Use exactly one review_exec with this script: ' + command +
       '. Then immediately submit structured_output in English, with its executionId in executionIds, under 150 words.',
   }, { agent: parent, signal: new AbortController().signal, callId: 'call', rootCallId: 'call' });
@@ -125,7 +125,14 @@ try {
       contracts: [{ contract: 'cap', expected: '10', observed: '9', status: 'FAIL', evidence: 'node exit 0', executionIds: [result.executionId] }],
     });
   });
-  const ticket = await start();
+  if (!live) {
+    const premature = await collect(await start('Initial review of this standalone candidate.'));
+    assert.match(premature.summary, /REVIEW_NO_PRIOR_ROUND.*""/);
+    assert.equal(premature.task, null);
+    assert.equal(adapter.requests.length, 0);
+  }
+  // Some model clients supply every field, including optional string fields.
+  const ticket = await start('');
   await assert.rejects(start(), /ALREADY_RUNNING/);
   const result = await collect(ticket);
   assert.equal(result.status, 'completed', result.summary);
@@ -142,11 +149,17 @@ try {
     assert.equal(adapter.requests[0].model, model);
     assert.deepEqual(adapter.requests[0].tools.map(t => t.name).sort(), ['review_exec','review_read','review_write','structured_output']);
     assert.equal(result.task.round, 1);
+    assert.ok(!JSON.stringify(adapter.requests[0].messages).includes('Focused re-verification only'));
+    assert.equal(JSON.parse(await readFile(result.evidencePath, 'utf8')).followUpReason, undefined);
     assert.equal(result.task.cumulativeUsage.totalTokens, 30);
     assert.ok(!JSON.stringify(adapter.requests[0].messages).includes('Independent review policy for the lead agent'));
     assert.match((await collect(await start('No change'))).summary, /REVIEW_DUPLICATE_CANDIDATE/);
     assert.equal(adapter.requests.length, 2);
     await writeFile(join(source, 'cap.cjs'), 'module.exports = Math.min;\n');
+    const noReason = await collect(await start('  '));
+    assert.match(noReason.summary, /REVIEW_FOLLOW_UP_REASON_REQUIRED/);
+    assert.equal(noReason.task, null);
+    assert.equal(adapter.requests.length, 2);
     script.push(textResponse('OK'));
     const unstructured = await collect(await start('Check the repaired boundary at x=limit'));
     assert.equal(unstructured.task.round, 2);
