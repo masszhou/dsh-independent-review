@@ -1,6 +1,6 @@
 {
   "name": "dsh-claude-review",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/masszhou/dsh-independent-review.git"

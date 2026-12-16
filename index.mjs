@@ -27,12 +27,12 @@ export const Config = z.object({
   timeoutMs: z.number().default(DEFAULTS.timeoutMs),
 });
 
-export const toolDescription = 'Start an independent, verification-first Claude review of a Git snapshot including eligible local changes. Requires Full access. Provide contracts and test commands. Reviewer runs offline tests in an isolated copy. Collect the job with job_output, cancel via job_kill. Check status and verdict separately. Treat reports as evidence, never apply patches blindly. Resolve confirmed defects in the main workspace and test fixes. Default one round. Supply followUpReason only for focused re-verification of material fixes or resolved blockers. Never exceed the task limit.';
+export const toolDescription = 'Start an independent, verification-first Claude review of a Git snapshot including eligible local changes. Requires Full access. Provide contracts and test commands. Reviewer runs offline tests in an isolated copy. Collect the job with job_output, cancel via job_kill. Check status and verdict separately. Treat reports as evidence, never apply patches blindly. Resolve confirmed defects in the main workspace and test fixes. Default one round. For the first review omit followUpReason or set it to "". For focused re-verification explain the material fix or resolved blocker in followUpReason. Never exceed the task limit.';
 export const parameters = {
   type: 'object', additionalProperties: false,
   properties: {
     source: { type: 'string', minLength: 1, maxLength: 4096, description: 'Absolute path to the source Git repository root, not a reviewer cwd. Linked worktree and unsupported Git layouts fail closed.' },
-    followUpReason: { type: 'string', minLength: 1, maxLength: 2000, description: 'Follow-ups only. Identify the confirmed issue or blocker, what changed and the precise check still needed.' },
+    followUpReason: { type: 'string', maxLength: 2000, description: 'First review: omit or use the empty string "". Never write an initial review description here. Follow-ups: identify the confirmed issue or blocker, what changed and the precise check still needed.' },
     instructions: { type: 'string', minLength: 1, maxLength: 30000, description: 'Self-contained review scope, contracts, test commands and acceptance criteria. At most 30,000 characters.' },
   },
   required: ['source', 'instructions'],
@@ -54,7 +54,8 @@ export async function apply(ctx, input = {}) {
       if (!mainSession(exec.agent.session)) throw new Error('REVIEW_MAIN_AGENT_REQUIRED');
       if (ctx.sandboxPolicy.resolve({ session: exec.agent.session }).mode !== 'danger-full-access') throw new Error('REVIEW_REQUIRES_HOST_FULL_ACCESS');
       if (!args || Object.keys(args).some(key => !['source', 'instructions', 'followUpReason'].includes(key)) || typeof args.source !== 'string' || Buffer.byteLength(args.source) > 4096 || !path.isAbsolute(args.source) || typeof args.instructions !== 'string' || !args.instructions.trim() || args.instructions.length > 30000) throw new Error('INVALID_REVIEW_ARGUMENTS');
-      if ('followUpReason' in args && (typeof args.followUpReason !== 'string' || !args.followUpReason.trim() || args.followUpReason.length > 2000)) throw new Error('INVALID_REVIEW_ARGUMENTS');
+      if ('followUpReason' in args && (typeof args.followUpReason !== 'string' || args.followUpReason.length > 2000)) throw new Error('INVALID_REVIEW_ARGUMENTS');
+      const followUpReason = args.followUpReason?.trim() || undefined;
       const anchor = taskAnchor(ctx, exec.agent);
       if (live.size >= 1) throw new Error('REVIEW_ALREADY_RUNNING');
       const runId = randomUUID();
@@ -65,7 +66,7 @@ export async function apply(ctx, input = {}) {
         run(job) {
           const item = { controller, done: undefined };
           item.done = executeReview({
-            ...args, anchor, config, runId, signal: controller.signal,
+            source: args.source, instructions: args.instructions, followUpReason, anchor, config, runId, signal: controller.signal,
             parent: exec.agent, runClaude,
             onProgress: stage => job.updateProgress(stage),
           }).then(result => ({ status: result.status === 'completed' ? 'completed' : result.status === 'cancelled' ? 'killed' : 'failed', result: JSON.stringify(result) }),

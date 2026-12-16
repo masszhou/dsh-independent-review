@@ -54,7 +54,7 @@ export function reserveRound({ config, source, workspace, anchor, runId, followU
     }
     if (rows.at(-1)?.verdict === 'PASS') throw new Error('REVIEW_ALREADY_PASSED');
     if (rows.length && !followUpReason?.trim()) throw new Error('REVIEW_FOLLOW_UP_REASON_REQUIRED');
-    if (!rows.length && followUpReason) throw new Error('REVIEW_NO_PRIOR_ROUND');
+    if (!rows.length && followUpReason) throw new Error('REVIEW_NO_PRIOR_ROUND: No matching prior review. For an initial review omit followUpReason or use "". For a follow-up check the original task and repository.');
     const round = rows.length + 1;
     db.prepare(`INSERT INTO rounds(run,repo,base,anchor,candidate,task,round,expires,status)
       VALUES (?,?,?,?,?,?,?,?,'running')`).run(runId, repo, base, anchor, candidate, taskId, round, now + config.timeoutMs + 60000);
