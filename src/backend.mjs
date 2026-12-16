@@ -54,7 +54,7 @@ export class PodmanBackend {
       ...(manifest ? ['--volume', `${manifest}:/candidate/manifest.json:ro,nosuid,nodev`] : []),
       '--workdir=/workspace', '--env=HOME=/tmp/home', '--env=TMPDIR=/tmp',
       '--env=GIT_CONFIG_NOSYSTEM=1', '--env=GIT_CONFIG_GLOBAL=/dev/null', '--env=GIT_OPTIONAL_LOCKS=0',
-      '--env=GIT_DIR=/git/worktrees/worktree', '--env=GIT_WORK_TREE=/workspace',
+      '--env=REVIEW_MANIFEST=/candidate/manifest.json', '--env=GIT_DIR=/git/worktrees/worktree', '--env=GIT_WORK_TREE=/workspace',
       '--entrypoint=/usr/bin/sleep', imageId, 'infinity'];
     try {
       // Track the name before run: interruption may leave a created container.

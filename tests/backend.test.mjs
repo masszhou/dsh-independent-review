@@ -9,6 +9,7 @@ import { PodmanBackend, DEFAULT_IMAGE } from '../src/backend.mjs';
 import { checked } from '../src/process.mjs';
 
 const artifacts = fileURLToPath(new URL('./artifacts/', import.meta.url));
+const image = process.env.DSH_REVIEW_TEST_IMAGE ?? DEFAULT_IMAGE;
 const podman = '/opt/homebrew/bin/podman';
 const enabled = process.env.DSH_REVIEW_PODMAN_TEST === '1';
 async function fixture() {
@@ -28,7 +29,7 @@ async function fixture() {
 }
 
 test('backend refuses execution before successful initialization', async () => {
-  const backend = new PodmanBackend();
+  const backend = new PodmanBackend({ image });
   await assert.rejects(backend.execute('true'), /BACKEND_UNAVAILABLE/);
   await backend.close();
   await assert.rejects(backend.start({}), /BACKEND_INVALID_STATE/);
@@ -36,7 +37,7 @@ test('backend refuses execution before successful initialization', async () => {
 
 test('real Podman: file tools, scripts, Git, links and network boundaries', { skip: !enabled }, async () => {
   const workspace = await fixture();
-  const backend = new PodmanBackend();
+  const backend = new PodmanBackend({ image });
   try {
     const proof = await backend.start(workspace);
     assert.notEqual(proof.uid, 0);
@@ -56,7 +57,7 @@ test('real Podman: file tools, scripts, Git, links and network boundaries', { sk
     await once(server, 'listening');
     try {
       const port = server.address().port;
-      const control = await checked(podman, ['run', '--rm', '--pull=never', '--network=podman', '--entrypoint=node', DEFAULT_IMAGE, '-e', `require('dns').lookup('host.containers.internal',async(e,a)=>{if(e)throw e;const r=await fetch('http://'+a+':${port}');console.log(JSON.stringify({address:a,text:await r.text()}))})`]);
+      const control = await checked(podman, ['run', '--rm', '--pull=never', '--network=podman', '--entrypoint=node', image, '-e', `require('dns').lookup('host.containers.internal',async(e,a)=>{if(e)throw e;const r=await fetch('http://'+a+':${port}');console.log(JSON.stringify({address:a,text:await r.text()}))})`]);
       const target = JSON.parse(control.stdout);
       assert.equal(target.text, 'SYNTHETIC_NETWORK_CANARY');
       const denied = await backend.execute(`node -e "const net=require('net');const s=net.connect(${port},'${target.address}');s.on('connect',()=>{console.error('NETWORK_ESCAPE');process.exit(2)});s.on('error',e=>{console.log(e.code);process.exit(e.code==='ENETUNREACH'?0:3)});setTimeout(()=>process.exit(4),3000)"`);
@@ -69,7 +70,7 @@ test('real Podman: file tools, scripts, Git, links and network boundaries', { sk
 
 test('real Podman: Review F1 preserves command exits 124, 125 and 137', { skip: !enabled }, async () => {
   const workspace = await fixture();
-  const backend = new PodmanBackend();
+  const backend = new PodmanBackend({ image });
   try {
     await backend.start(workspace);
     const results = [];
@@ -86,7 +87,7 @@ test('real Podman: Review F1 preserves command exits 124, 125 and 137', { skip: 
 
 test('real Podman: timeout destroys owned background processes', { skip: !enabled }, async () => {
   const workspace = await fixture();
-  const backend = new PodmanBackend();
+  const backend = new PodmanBackend({ image });
   await backend.start(workspace);
   await assert.rejects(backend.execute('sleep 600 & wait', { timeoutMs: 200 }), /EXECUTION_STOPPED/);
   assert.equal(backend.closed, true);
@@ -96,7 +97,7 @@ test('real Podman: timeout destroys owned background processes', { skip: !enable
 
 test('real Podman: server-side lifetime stops orphaned run without Host cleanup', { skip: !enabled }, async () => {
   const workspace = await fixture();
-  const backend = new PodmanBackend({ lifetimeSeconds: 5 });
+  const backend = new PodmanBackend({ image, lifetimeSeconds: 5 });
   try {
     await backend.start(workspace);
     await checked(podman, ['wait', '--ignore', '--condition=removing', backend.name], { timeoutMs: 20000 });

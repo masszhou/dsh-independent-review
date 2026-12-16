@@ -36,7 +36,7 @@ test('config limits and diagnostics fail closed', () => {
 test('profile effort defaults to high and rejects unknown values', () => {
   assert.equal(Config({}).effort, 'high');
   assert.equal(resolveConfig().effort, 'high');
-  for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+  for (const effort of ['low', 'medium', 'high']) {
     assert.equal(Config({ effort }).effort, effort);
     assert.equal(resolveConfig({ effort }).effort, effort);
   }
@@ -49,8 +49,8 @@ test('manager forwards the profile model and effort and records the request', as
   const model = 'claude-opus-5-5';
   const effort = 'medium';
   f.dependencies.runClaude = async input => {
-    assert.equal(input.model, model);
-    assert.deepEqual(input.env, { CLAUDE_CODE_EFFORT_LEVEL: effort, CLAUDE_CODE_ENABLE_CFC: '0' });
+    assert.equal(input.config.model, model);
+    assert.equal(input.config.effort, effort);
     return { text: 'mock review' };
   };
   const result = await executeReview({ source: f.source, instructions: 'review', runId: 'run12345', config: { model, effort }, dependencies: f.dependencies });
@@ -91,9 +91,9 @@ test('model failure still retains artifacts and does not reset concurrent source
 
 test('plugin rejects restricted parents and explicit cwd/model injection before jobs start', async () => {
   let definition, starts = 0;
-  const ctx = { effect: fn => fn(), tools: { register: def => { definition = def; return () => {}; } },
+  const ctx = { on() {}, agentPresets: { register: async () => () => {} }, effect: fn => fn(), tools: { register: def => { definition = def; return () => {}; } },
     jobs: { start: () => { starts++; throw new Error('must not start'); } }, subprocess: {}, sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) } };
-  apply(ctx);
+  await apply(ctx);
   const exec = { agent: { id: 'session', session: {} }, signal: new AbortController().signal };
   await assert.rejects(definition.execute({ source: '/source', instructions: 'review' }, exec), /FULL_ACCESS/);
   ctx.sandboxPolicy.resolve = () => ({ mode: 'danger-full-access' });

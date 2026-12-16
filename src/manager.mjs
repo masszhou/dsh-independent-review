@@ -1,28 +1,33 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { prepareWorkspace, collectArtifacts, fingerprintSource } from './workspace.mjs';
 import { PodmanBackend, DEFAULT_IMAGE } from './backend.mjs';
-import { runClaude } from './claude.mjs';
+import { CellBackend } from './cell.mjs';
+import { meter, rates } from './usage.mjs';
 
-export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
+export const EFFORT_LEVELS = Object.freeze(['low', 'medium', 'high']);
 
 export const DEFAULTS = Object.freeze({
+  provider: 'litellm-anthropic',
+  backend: process.platform === 'linux' ? 'cell' : 'podman',
   model: 'claude-sonnet-5-5',
   effort: 'high',
   image: DEFAULT_IMAGE,
   podman: process.platform === 'darwin' ? '/opt/homebrew/bin/podman' : '/usr/bin/podman',
-  runsRoot: path.join(os.homedir(), '.local', 'share', 'dsh-claude-review', 'runs'),
+  runsRoot: path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'claude-review', 'runs'),
   maxTurns: 40,
   maxBudgetUsd: 5,
   timeoutMs: 900000,
 });
 
 export function resolveConfig(input = {}) {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !(key in DEFAULTS))) throw new Error('UNKNOWN_REVIEW_CONFIG');
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !Object.hasOwn(DEFAULTS, key))) throw new Error('UNKNOWN_REVIEW_CONFIG');
   const config = { ...DEFAULTS, ...input };
-  if (!/^claude-[a-z0-9.-]+$/.test(config.model)) throw new Error('EXACT_CLAUDE_MODEL_REQUIRED');
+  if (typeof config.model !== 'string' || !Object.hasOwn(rates, config.model)) throw new Error('EXACT_CLAUDE_MODEL_REQUIRED');
+  if (typeof config.provider !== 'string' || !/^[a-z][a-z0-9-]{0,80}$/.test(config.provider)) throw new Error('INVALID_PROVIDER');
+  if (!['cell', 'podman'].includes(config.backend)) throw new Error('INVALID_BACKEND');
   if (!EFFORT_LEVELS.includes(config.effort)) throw new Error('INVALID_REVIEW_EFFORT');
   if (!path.isAbsolute(config.runsRoot) || !path.isAbsolute(config.podman)) throw new Error('ABSOLUTE_HOST_PATH_REQUIRED');
   for (const [key, min, max] of [['maxTurns', 1, 100], ['timeoutMs', 1000, 1800000], ['maxBudgetUsd', 0.01, 25]]) {
@@ -32,7 +37,7 @@ export function resolveConfig(input = {}) {
   return Object.freeze(config);
 }
 
-// Store only bounded, sanitized diagnostic facts, never raw SDK frames or environment.
+// Store only bounded, sanitized diagnostic facts, never raw stream frames or environment.
 export function safeEvent(event) {
   const text = JSON.stringify(event).replace(/(?:sk-ant-|sk-)[A-Za-z0-9_-]{12,}/g, '[REDACTED]');
   if (text.length > 8192) return { stage: event.stage ?? 'event', truncated: true, sha256: createHash('sha256').update(text).digest('hex') };
@@ -62,7 +67,23 @@ function boundedResult(value) {
   return result;
 }
 
-export async function executeReview({ source, instructions, config: rawConfig, runId = randomUUID(), signal, spawn, onProgress = () => {}, dependencies = {} }) {
+function renderReport({ candidate, status, result, usage }) {
+  const { contracts, hypotheses, gaps, remainingChanges } = result.report;
+  return [
+    '# Independent review',
+    `Snapshot \`${candidate.baselineCommit}\` · Run status ${status} · Reviewer verdict ${result.verdict}`,
+    ...contracts.map(c => [
+      `## ${c.status} · ${c.contract}`,
+      `Expected — ${c.expected}`, `Observed — ${c.observed}`, c.evidence,
+      `Execution IDs — ${c.executionIds.join(', ') || 'none'}`,
+    ].join('\n\n')),
+    '## Summary', result.text, '## Hypotheses', hypotheses, '## Coverage gaps', gaps,
+    '## Remaining changes', remainingChanges, '## Usage',
+    `${usage.totalTokens} recorded tokens · ${usage.complete ? 'estimated USD ' + usage.estimatedUsd : 'incomplete usage'}`, '',
+  ].join('\n\n');
+}
+
+export async function executeReview({ source, instructions, config: rawConfig, runId = randomUUID(), signal, parent, runClaude, onProgress = () => {}, dependencies = {} }) {
   const config = resolveConfig(rawConfig);
   if (!path.isAbsolute(source) || typeof instructions !== 'string' || !instructions.trim() || instructions.length > 30000) throw new Error('INVALID_REVIEW_REQUEST');
   if (!/^[a-zA-Z0-9_-]{8,100}$/.test(runId)) throw new Error('INVALID_RUN_ID');
@@ -79,24 +100,30 @@ export async function executeReview({ source, instructions, config: rawConfig, r
     events.push({ at: new Date().toISOString(), ...safeEvent(event) });
     onProgress(event.stage ?? event.type ?? 'review');
   };
-  const report = { runId, status: 'preparing', requestedModel: config.model, requestedEffort: config.effort, modelPolicy: 'detect-and-stop; no configured fallback; not a guarantee of zero alternative upstream requests', startedAt: new Date().toISOString() };
+  const usage = meter(config.model);
+  const childId = 'claude-review-' + runId;
+  const report = { runId, childId, provider: config.provider, status: 'preparing', requestedModel: config.model, requestedEffort: config.effort, modelPolicy: 'DSH route pinned, upstream routing managed by gateway', startedAt: new Date().toISOString() };
   let workspace, backend, failure;
   const prepare = dependencies.prepareWorkspace ?? prepareWorkspace;
   try {
     if (controller.signal.aborted) throw new Error('REVIEW_CANCELLED');
+    // System runtime files are readable by the command sandbox.
+    if (config.backend === 'cell' && [source, config.runsRoot].some(dir =>
+      /^\/(?:usr|lib64?|bin|etc|dev|proc|sys)(?:\/|$)/.test(path.resolve(dir)))) throw new Error('CELL_SYSTEM_PATH_DENIED');
     workspace = await prepare({ source, runsRoot: config.runsRoot, runId });
     report.candidate = { baselineCommit: workspace.baselineCommit, manifest: workspace.manifest, sourceFingerprint: workspace.sourceFingerprint };
-    await mkdir(path.join(workspace.runRoot, 'host-cwd'), { mode: 0o700 });
-    if (controller.signal.aborted) throw new Error('REVIEW_CANCELLED');
-    backend = dependencies.backend ?? new PodmanBackend({ image: config.image, podman: config.podman, signal: controller.signal, onEvent: record, lifetimeSeconds: Math.ceil(config.timeoutMs / 1000) + 30 });
+    controller.signal.throwIfAborted();
+    if (workspace.manifest.sourceObservation?.concurrentChangesObserved) throw new Error('SOURCE_CHANGED_DURING_SNAPSHOT');
+    const options = { signal: controller.signal, onEvent: record };
+    backend = dependencies.backend ?? (config.backend === 'cell'
+      ? new CellBackend(options)
+      : new PodmanBackend({ ...options, image: config.image, podman: config.podman, lifetimeSeconds: Math.ceil(config.timeoutMs / 1000) + 30 }));
     report.isolation = await backend.start(workspace);
     report.status = 'running';
     const prompt = `Candidate baseline: ${workspace.baselineCommit}.\n\nTask:\n${instructions}`;
     report.result = await (dependencies.runClaude ?? runClaude)({
-      cwd: path.join(workspace.runRoot, 'host-cwd'), prompt, backend,
-      model: config.model, env: { CLAUDE_CODE_EFFORT_LEVEL: config.effort, CLAUDE_CODE_ENABLE_CFC: '0' },
-      signal: controller.signal, maxTurns: config.maxTurns, maxBudgetUsd: config.maxBudgetUsd,
-      timeoutMs: config.timeoutMs, onEvent: record, spawn,
+      cwd: workspace.worktree, childId, parent, prompt, backend, config, usage, record,
+      signal: controller.signal,
     });
     if (controller.signal.aborted) throw new Error('REVIEW_CANCELLED');
     report.status = 'completed';
@@ -105,9 +132,25 @@ export async function executeReview({ source, instructions, config: rawConfig, r
     report.status = abortKind ?? 'failed';
     report.error = safeEvent({ message: String(error.message).slice(0, 2000) });
   } finally {
-    // Stop all container processes before reading any reviewer-created file.
+    // Stop all verifier processes before reading any reviewer-created file.
     try { await backend?.close(); } catch (error) {
       failure = error; report.status = 'cleanup-unknown'; report.cleanupError = String(error.message).slice(0, 1000);
+    }
+    report.usage = usage.snapshot();
+
+    if (workspace) {
+      report.usagePath = path.join(workspace.runRoot, 'usage.json');
+      const ledger = {
+        runId, childId, provider: config.provider, model: config.model, startedAt: report.startedAt,
+        ...report.usage, usdPerMillion: usage.prices, calls: usage.rows,
+      };
+      try {
+        await writeFile(report.usagePath, JSON.stringify(ledger, null, 2), { mode: 0o600, flag: 'wx' });
+      } catch {
+        report.usagePath = null;
+        report.usageError = 'USAGE_LEDGER_WRITE_FAILED';
+        if (report.status === 'completed') report.status = 'usage-failed';
+      }
     }
     if (workspace && report.status !== 'cleanup-unknown') {
       try { report.artifacts = await (dependencies.collectArtifacts ?? collectArtifacts)(workspace); }
@@ -124,22 +167,27 @@ export async function executeReview({ source, instructions, config: rawConfig, r
       }
     }
     clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
     if (report.status === 'completed' && abortKind) report.status = abortKind;
     if (abortKind) report.terminationReason = abortKind;
-    signal?.removeEventListener('abort', abort);
     report.finishedAt = new Date().toISOString();
     if (workspace) {
       report.evidencePath = path.join(workspace.runRoot, 'evidence.json');
       report.eventsPath = path.join(workspace.runRoot, 'events.json');
+      if (report.result?.report) {
+        report.reportPath = path.join(workspace.runRoot, 'REVIEW.md');
+        await writeFile(report.reportPath, renderReport(report), { mode: 0o600, flag: 'wx' });
+      }
       await writeFile(report.eventsPath, JSON.stringify(events, null, 2), { mode: 0o600, flag: 'wx' });
       await writeFile(report.evidencePath, JSON.stringify(report, null, 2), { mode: 0o600, flag: 'wx' });
     }
   }
-  return boundedResult({ runId, status: report.status, requestedModel: config.model, requestedEffort: config.effort, sourceUnchanged: report.sourceUnchanged ?? null,
-    evidencePath: report.evidencePath ?? null, artifacts: report.artifacts ? {
+  return boundedResult({ runId, childId, usage: report.usage, usagePath: report.usagePath ?? null,
+    verdict: report.status === 'completed' ? report.result?.verdict ?? null : null, status: report.status, requestedModel: config.model, requestedEffort: config.effort, sourceUnchanged: report.sourceUnchanged ?? null,
+    reportPath: report.reportPath ?? null, evidencePath: report.evidencePath ?? null, artifacts: report.artifacts ? {
       directory: report.artifacts.artifacts, filesRoot: report.artifacts.filesRoot, baselineRoot: report.artifacts.baselineRoot,
       patchPath: report.artifacts.patchPath, manifestPath: report.artifacts.manifestPath,
       changedFiles: report.artifacts.manifest?.changes?.length ?? null,
     } : null,
-    summary: report.result?.text ?? report.error?.message ?? report.cleanupError ?? report.artifactError ?? String(failure?.message ?? 'No result') });
+    summary: report.usageError ?? report.cleanupError ?? report.artifactError ?? report.error?.message ?? report.result?.text ?? String(failure?.message ?? 'No result') });
 }

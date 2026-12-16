@@ -1,13 +1,16 @@
 import z from '@deepseek-ai/schemastery';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { DEFAULTS, EFFORT_LEVELS, resolveConfig, executeReview } from './src/manager.mjs';
+import { DEFAULTS, EFFORT_LEVELS, resolveConfig, executeReview, safeEvent } from './src/manager.mjs';
+import { createReviewer, PRESET } from './src/reviewer.mjs';
 
 export const name = 'claude-review';
-export const inject = ['tools', 'jobs', 'subprocess', 'sandboxPolicy'];
+export const inject = ['tools', 'jobs', 'subagents', 'agentPresets', 'sandboxPolicy', 'workingDirectory', 'approval', 'llm'];
 export const Config = z.object({
+  provider: z.string().default(DEFAULTS.provider),
+  backend: z.union(['cell', 'podman']).default(DEFAULTS.backend),
   model: z.string().default(DEFAULTS.model).description('Exact Claude model ID. No caller model overrides.'),
-  effort: z.union(EFFORT_LEVELS).default(DEFAULTS.effort).description('Claude Code effort requested by the profile. No caller effort overrides.'),
+  effort: z.union(EFFORT_LEVELS).default(DEFAULTS.effort).description('DSH reasoning effort requested by the profile. No caller effort overrides.'),
   image: z.string().default(DEFAULTS.image).description('Locally built tool image; resolved to immutable image ID before each run.'),
   podman: z.string().default(DEFAULTS.podman),
   runsRoot: z.string().default(DEFAULTS.runsRoot),
@@ -16,7 +19,7 @@ export const Config = z.object({
   timeoutMs: z.number().default(DEFAULTS.timeoutMs),
 });
 
-export const toolDescription = 'Requires Host Full access. Start an isolated Claude code review of a Git repository snapshot, including eligible uncommitted and untracked files. Claude can write and run counterexample tests in an offline container; the source repository and its Git metadata remain outside that container. Returns a job ID: collect with job_output or stop with job_kill. Reports and patches are retained; never merges them. Uses the Profile-configured review model and effort.';
+export const toolDescription = 'Start an independent, verification-first Claude review of a Git snapshot including eligible local changes. Requires Full access. Provide contracts and test commands. Reviewer runs offline tests in an isolated copy. Collect the job with job_output, cancel via job_kill. Check status and verdict separately. Treat reports as evidence, never apply patches blindly. Resolve confirmed defects in the main workspace and request fresh verification after fixes.';
 export const parameters = {
   type: 'object', additionalProperties: false,
   properties: {
@@ -26,8 +29,11 @@ export const parameters = {
   required: ['source', 'instructions'],
 };
 
-export function apply(ctx, input = {}) {
+export async function apply(ctx, input = {}) {
   const config = resolveConfig(input);
+  const unregister = await ctx.agentPresets.register({ id: PRESET, name: 'Independent Claude review', plugins: [] });
+  ctx.effect(() => unregister);
+  const runClaude = createReviewer(ctx);
   const live = new Set();
   ctx.effect(() => () => Promise.allSettled([...live].map(async item => { item.controller.abort(); await item.done; })));
   ctx.effect(() => ctx.tools.register({
@@ -47,16 +53,16 @@ export function apply(ctx, input = {}) {
           const item = { controller, done: undefined };
           item.done = executeReview({
             ...args, config, runId, signal: controller.signal,
-            spawn: spec => ctx.subprocess.spawn(spec),
+            parent: exec.agent, runClaude,
             onProgress: stage => job.updateProgress(stage),
           }).then(result => ({ status: result.status === 'completed' ? 'completed' : result.status === 'cancelled' ? 'killed' : 'failed', result: JSON.stringify(result) }),
-            error => ({ status: controller.signal.aborted ? 'killed' : 'failed', detail: String(error.message).slice(0, 1000), result: JSON.stringify({ runId, status: 'failed' }) }))
+            error => ({ status: controller.signal.aborted ? 'killed' : 'failed', detail: safeEvent({ message: String(error.message).slice(0, 1000) }).message, result: JSON.stringify({ runId, status: 'failed' }) }))
             .finally(() => live.delete(item));
           live.add(item);
           return { cancel: () => controller.abort(), done: item.done };
         },
       });
-      return { jobId, runId, model: config.model, requestedEffort: config.effort, state: 'started', collectWith: 'job_output', cancelWith: 'job_kill' };
+      return { jobId, runId, provider: config.provider, model: config.model, requestedEffort: config.effort, state: 'started', collectWith: 'job_output', cancelWith: 'job_kill' };
     },
   }));
 }

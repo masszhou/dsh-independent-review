@@ -2,6 +2,8 @@
     - id: claude-review
       name: dsh-claude-review
       config:
+        provider: litellm-anthropic
+        effort: high
         model: claude-sonnet-5-5
         maxTurns: 40
         maxBudgetUsd: 5

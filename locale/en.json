@@ -1,1 +1,1 @@
-{"meta":{"title":"claude review(dsh-claude-review)","description":"Review Git snapshots with Claude, offline Podman tests, protected source repositories and retained evidence."}}
+{"meta":{"title":"Independent Claude review","description":"Use a native DSH subagent to verify isolated Git snapshots, retain evidence and record per-review usage."}}
