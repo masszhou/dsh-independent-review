@@ -2,6 +2,18 @@
 
 `dsh-claude-review` 2.1 面向 DSH Web 0.2.3-alpha.2。主 Agent 使用 `claude_review` 发起验证，DSH 原生子会话经 LiteLLM 调用 Claude。没有 Claude Code CLI、Agent SDK 或 MCP 依赖。取舍见 [ADR 0001](docs/adr/0001-native-claude-review.md)。
 
+## 从统一索引安装和更新
+
+1. 在支持自定义插件索引的 DSH Web 中打开「插件 → 发现 → 管理索引源」。如果没有「发现」，先在「插件 → 实验性插件」启用「自定义插件索引」。已有[统一索引](https://github.com/masszhou/dsh-plugin-index)时直接刷新即可。首次添加使用以下地址。
+
+   ```text
+   git+https://github.com/masszhou/dsh-plugin-index.git
+   ```
+
+2. 选择「Claude 独立审阅」。核对包名 `dsh-claude-review`、仓库 `masszhou/dsh-independent-review` 和地址末尾的完整提交 SHA。安装、启用后按提示重启。索引固定到 [distribution 发布分支](https://github.com/masszhou/dsh-independent-review/tree/distribution)上的具体提交。
+3. 在新主会话中核对 `claude_review`、`job_output` 和 `job_kill`。首次审阅前确认下方的权限、模型路由和隔离条件。安装本身不发起 Claude 请求，实际审阅会把所需内容发给模型，并可能消耗付费额度。
+4. 更新前等现有审阅结束。在「发现」刷新索引，选择更高版本的「更新」。同仓库、同目录且固定完整提交的 Git 安装可原地更新。若当前来源是本地目录、`link:`、tgz 或分支名，先备份配置和审阅记录，确认卡片可见后移除旧安装，再从索引安装。恢复原 `runsRoot` 路径以沿用轮数、证据和用量记录。
+
 ## 何时审阅
 
 插件独立提供主 Agent 指引、结束前提醒和轮数限制。无需另装技能或修改全局风格。设计取舍见 [ADR 0002](docs/adr/0002-lead-review-policy.md)。
@@ -29,9 +41,9 @@
 
 每轮都要求结构化契约、预期、观察结果、证据、假设、覆盖缺口和残留改动。确认通过或失败需要引用本轮已执行的读操作或命令 ID。静态证据要有文件和行号，执行证据要有命令和退出码。插件检查引用是否存在，证据能否支持结论仍需主 Agent 判断。只回复 OK 的会话会失败。
 
-## 安装和配置
+## 运行条件和配置
 
-使用 DSH 插件管理器的 `install_bundle` 安装本地目录或 tgz。升级前先结束旧任务。Node.js 需支持内置 `node:sqlite`。Web Profile 需要启用 systemPrompt、原生 spawn、agentPresets、工作目录、审批、文件策略和 Jobs 服务。主 Agent 的 preset 需要提供 job_output 和 job_kill。使用已配置的 llm-pi-ai Anthropic Messages 路由，凭据由 DSH 管理。插件不读取 Claude 登录缓存，也不修改任何计费设置。
+Node.js 需支持内置 `node:sqlite`。Web Profile 需要启用 systemPrompt、原生 spawn、agentPresets、工作目录、审批、文件策略和 Jobs 服务。主 Agent 的 preset 需要提供 job_output 和 job_kill。使用已配置的 llm-pi-ai Anthropic Messages 路由，凭据由 DSH 管理。插件不读取 Claude 登录缓存，也不修改任何计费设置。
 
 | 配置 | 默认值 | 含义 |
 | --- | --- | --- |
@@ -64,11 +76,11 @@
 - `events.json` 保存有界事件、执行 ID、输入输出摘要哈希和退出码。DSH 原生子会话历史按 Profile 的持久化策略保存，可能含代码和命令输出。将审阅目录和会话记录视作私有数据。
 - `artifacts/` 保存副本与基线、变更清单、测试及二进制补丁。不要直接执行或合并审阅者产生的文件。
 
-在插件源码目录运行以下命令。第一条统计本地记录，第二条在网关宿主机上按审阅 ID 只读汇总 LiteLLM SpendLogs，需要相应的 Podman 和数据库查询权限。
+在插件源码目录或发布包根目录运行以下命令。第一条统计本地记录，第二条在网关宿主机上按审阅 ID 只读汇总 LiteLLM SpendLogs，需要相应的 Podman 和数据库查询权限。
 
 ```sh
-npm run usage -- /absolute/path/to/claude-review/runs
-npm run usage -- --gateway service-litellm_postgres_1
+node scripts/usage.mjs /absolute/path/to/claude-review/runs
+node scripts/usage.mjs --gateway service-litellm_postgres_1
 ```
 
 本地 estimatedUsd 按 [Anthropic 标准单价](https://platform.claude.com/docs/en/about-claude/pricing)和 5 分钟缓存写入估算。插件通过 `x-litellm-session-id` 关联请求，网关统计列 gatewayUsd 汇总已有记录，可能受保留期、重试和日志延迟影响。两者都无法证明组织账单中赠送额度的实际抵扣。关闭自动充值后，已有付费余额仍可能被使用。参见 [Claude API 赠送额度说明](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans)。
@@ -85,6 +97,8 @@ npm run usage -- --gateway service-litellm_postgres_1
 
 ## 开发验证
 
+以下命令在源码仓库的 `main` 分支运行。安装用的 `distribution` 分支只提供运行文件和用量查询工具。
+
 ```sh
 npm ci --ignore-scripts
 npm test
@@ -98,3 +112,22 @@ npm run test:podman
 ```
 
 集成测试使用临时合成 Git 仓库、真实 DSH 工作区变更记录、Jobs 和子会话，默认使用模拟模型。在配置相同的 Runtime Cell 中显式设置 `REVIEW_LIVE=sonnet` 才会发出收费请求。旧版 SDK 的历史验收记录保留在源码历史文档中。
+
+## 发布到统一索引
+
+在 `main` 提升版本，更新锁文件，完成验证并推送干净的源码提交。下面的命令将当前提交中 npm 分发清单包含的文件写入独立检出，移除开发脚本和开发依赖。每次使用新的临时目录。安装包无需构建，也不含测试、审阅数据或本地配置。
+
+```sh
+release=$(mktemp -d)
+git clone --branch distribution --single-branch --no-checkout https://github.com/masszhou/dsh-independent-review.git "$release"
+npm run distribution -- "$release"
+git -C "$release" add -A
+git -C "$release" diff --cached --stat
+git -C "$release" diff --cached --check
+git -C "$release" commit -m "Distribute dsh-claude-review $(node -p "require('./package.json').version") from $(git rev-parse --short HEAD)"
+git -C "$release" push origin distribution
+git fetch origin distribution
+git rev-parse FETCH_HEAD
+```
+
+将最后得到的完整发布 SHA 写入 [dsh-plugin-index 的发布清单](https://github.com/masszhou/dsh-plugin-index/blob/main/releases.json)，按索引说明重新生成、验证并推送 `index.json`。「发现」在索引更新后才能看到新版。

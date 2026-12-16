@@ -1,6 +1,11 @@
 {
   "name": "dsh-claude-review",
-  "version": "2.1.0",
+  "version": "2.1.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/masszhou/dsh-independent-review.git"
+  },
+  "homepage": "https://github.com/masszhou/dsh-independent-review",
   "private": true,
   "engines": {
     "dsh": "=0.2.3-alpha.2",
@@ -10,6 +15,7 @@
   "description": "Verification-first Claude reviews with DSH native subagents, isolated Git snapshots and per-run usage",
   "exports": {
     ".": "./index.mjs",
+    "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -34,6 +40,7 @@
     "@deepseek-ai/schemastery": "3.18.6-alpha.1"
   },
   "scripts": {
+    "distribution": "node scripts/distribution.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:integration": "node scripts/integration.mjs",
     "test:podman": "DSH_REVIEW_PODMAN_TEST=1 node --test tests/backend.test.mjs",
