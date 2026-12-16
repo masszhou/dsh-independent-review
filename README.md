@@ -2,6 +2,31 @@
 
 `dsh-claude-review` 2.1 面向 DSH Web 0.2.3-alpha.2。主 Agent 使用 `claude_review` 发起验证，DSH 原生子会话经 LiteLLM 调用 Claude。没有 Claude Code CLI、Agent SDK 或 MCP 依赖。取舍见 [ADR 0001](docs/adr/0001-native-claude-review.md)。
 
+## 普通开发任务中的独立审阅
+
+主 Agent 接收任务时就能看到审阅指引和 `claude_review` 工具。它会在自测后、交付或推送前判断是否需要审阅。
+
+```mermaid
+flowchart TD
+    A{"自测后需要独立审阅？"} -->|需要| D["调用 claude_review"]
+    A -->|尚未调用| B{"回合结束前触发提醒？"}
+    B -->|是| C["提醒主 Agent 重新判断"]
+    C -->|需要审阅| D
+    C -->|中间步骤或豁免| E["结束当前回合"]
+    B -->|否| E
+    D --> F["Claude 在隔离副本中验证"]
+    F --> G["主 Agent 复核、修复并回归"]
+    G --> H{"满足复验条件？"}
+    H -->|是，说明复验理由| D
+    H -->|否| I["交付并说明用量和风险"]
+    classDef review fill:#e1f3eb,stroke:#27815e,color:#123d2e
+    classDef notice fill:#fff3d6,stroke:#b38020,color:#553a08
+    class D,F review
+    class C notice
+```
+
+结束前最多提醒一次，不会直接调用 Claude，也不会拦截 Git 推送。默认审阅一轮。只有实质修复或验证阻塞解除后，且额度和轮次允许时，才做定向复验。每个任务最多三轮。
+
 ## 从统一索引安装和更新
 
 1. 在支持自定义插件索引的 DSH Web 中打开「插件 → 发现 → 管理索引源」。如果没有「发现」，先在「插件 → 实验性插件」启用「自定义插件索引」。已有[统一索引](https://github.com/masszhou/dsh-plugin-index)时直接刷新即可。首次添加使用以下地址。
