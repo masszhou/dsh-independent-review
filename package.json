@@ -1,6 +1,6 @@
 {
   "name": "dsh-claude-review",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/masszhou/dsh-independent-review.git"
@@ -8,7 +8,7 @@
   "homepage": "https://github.com/masszhou/dsh-independent-review",
   "private": true,
   "engines": {
-    "dsh": "=0.2.3-alpha.2",
+    "dsh": "=0.2.3-alpha.2 || =0.3.0-rc.4",
     "node": ">=22.13"
   },
   "type": "module",
