@@ -89,6 +89,11 @@ try {
     assert.equal(adapter.requests.length, 0);
     console.log('Real DSH workspace change, lead instruction and single reminder passed');
   }
+  // Check the lead's visible registry as well as direct execution on rc.4.
+  const visible = name => ctx.tools.getAll(parent).filter(tool => tool.name === name).length;
+  for (const name of ['claude_review', 'job_output', 'job_kill']) {
+    assert.equal(visible(name), 1, name);
+  }
   const tool = ctx.tools.get('claude_review', parent);
   assert.ok(tool);
   const command = 'cat "$REVIEW_MANIFEST"; cat cap.cjs; node -e "const cap=require(\'./cap.cjs\'); for(const x of [5,10,15]) console.log(x,cap(x,10))"';
@@ -192,6 +197,9 @@ try {
     assert.equal(adapter.requests.length, 4);
     await fiber.dispose();
     assert.ok(!ctx.tools.get('claude_review', parent));
+    assert.equal(visible('claude_review'), 0);
+    assert.equal(visible('job_output'), 1);
+    assert.equal(visible('job_kill'), 1);
   }
   console.log('Native job lifecycle passed');
 } finally {

@@ -1,6 +1,6 @@
 # Claude 独立审阅使用指南
 
-`dsh-claude-review` 2.1 适用于 DSH Web `0.2.3-alpha.2`。主 Agent 调用 `claude_review`，由 DSH 原生子会话经 LiteLLM 请求 Claude。无需安装 Claude Code CLI、Agent SDK 或 MCP 服务。详见 [ADR 0001](adr/0001-native-claude-review.md)。
+`dsh-claude-review` 2.1.3 适用于 DSH Web `0.3.0-rc.4` 和 `0.2.3-alpha.2`。主 Agent 调用 `claude_review`，由 DSH 原生子会话经 LiteLLM 请求 Claude。无需安装 Claude Code CLI、Agent SDK 或 MCP 服务。详见 [ADR 0001](adr/0001-native-claude-review.md)。
 
 [安装与更新](#从统一索引安装和更新) · [运行条件和配置](#运行条件和配置) · [何时审阅](#何时审阅) · [调用与复验](#主-agent-如何协作) · [证据和消耗](#证据和消耗) · [隔离边界](#隔离边界)
 
